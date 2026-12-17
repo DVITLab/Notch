@@ -5,6 +5,9 @@ import SwiftUI
 func runSelfTest() {
     if CommandLine.arguments[1] == "--relay" { ChromeSource.relay(path: CommandLine.arguments[2]) }
     _ = NSApplication.shared
+    if CommandLine.arguments.count > 2, CommandLine.arguments[2] == "--docs" {
+        renderDocs(URL(fileURLWithPath: CommandLine.arguments[1])); exit(0)
+    }
     let out = URL(fileURLWithPath: CommandLine.arguments[1])
     var failed = false
     func check(_ name: String, _ ok: Bool) { print(ok ? "PASS" : "FAIL", name); if !ok { failed = true } }
