@@ -14,6 +14,8 @@ final class NotchState: ObservableObject {
     @Published var notch = CGSize(width: 180, height: 32)
     @Published var menuHeight: CGFloat = 33
     var showOutputs: (() -> Void)?
+    /// The AirPlay button shows only when there is somewhere else to play; checked each time the card opens.
+    @Published var manyOutputs = false
     var toggleCaptions: (() -> Void)?
     @Published var captionsOn = true
 
@@ -22,7 +24,10 @@ final class NotchState: ObservableObject {
 }
 
 final class NotchPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    /// True only while the card is open, so ← and → reach it. Being a non-activating panel, it takes the keys
+    /// without bringing Notch to the front.
+    var takesKeys = false
+    override var canBecomeKey: Bool { takesKeys }
     override var canBecomeMain: Bool { false }
     // Keep AppKit from pushing the window below the menu bar.
     override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { r }
@@ -44,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: NotchPanel!
     private var bag = Set<AnyCancellable>()
     private var monitor: Any?
+    private var keys: Any?
     private var openTimer: Timer?
     private var pendingOpen: DispatchWorkItem?
     private var outsideSince: Date?
@@ -75,6 +81,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                object: nil, queue: .main) { [weak self] _ in self?.place() }
         // Only tracks the mouse position; no Accessibility permission needed.
         monitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.mouseMoved() }
+        // While the card is open: ← or A and → or D do what its previous and next buttons do, S plays or pauses.
+        // Keys by position (key codes), so they stay put on any keyboard layout.
+        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, self.state.open, e.window === self.panel,
+                  e.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return e }
+            switch e.keyCode {
+            case 123, 0: self.player.step(forward: false, byLine: self.state.captionsOn)
+            case 124, 2: self.player.step(forward: true, byLine: self.state.captionsOn)
+            case 1: self.player.send("toggle")
+            default: break
+            }
+            return nil
+        }
 
         place()
         player.start()
@@ -150,7 +169,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func open() {
         guard !state.open, player.track != nil else { return }
+        state.manyOutputs = Output.devices.count >= 2
         state.open = true
+        panel.takesKeys = true
+        panel.makeKey()
         panel.ignoresMouseEvents = false
         outsideSince = nil
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.track() }
@@ -171,6 +193,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openTimer?.invalidate(); openTimer = nil
         panel.ignoresMouseEvents = true
         if state.open { state.open = false }
+        giveBackKeys()
+    }
+
+    /// Hands the keyboard back to the app in front: taking the panel off screen and back does that. Done once
+    /// the card has shrunk back behind the notch, so it doesn't show.
+    private func giveBackKeys() {
+        guard panel.takesKeys else { return }
+        panel.takesKeys = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            guard !state.open, panel.isKeyWindow, panel.isVisible else { return }
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
     }
 
     private func popMenu() {

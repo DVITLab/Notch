@@ -16,12 +16,13 @@ func runSelfTest() {
     let p = Player()
     var o: [String: Any] = ["bundle": "x", "title": "A sample song with a very long title to test the scrolling text",
                             "artist": "Sample Artist", "playing": 1, "duration": 240, "elapsed": 60, "rate": 1,
-                            "canNext": 1, "canPrev": 1, "timestamp": Date().timeIntervalSince1970 - 30]
+                            "timestamp": Date().timeIntervalSince1970 - 30]
     p.apply(o)
     check("playback position", abs(p.track!.position(at: Date()) - 90) < 1)
     p.apply(["bundle": ""]); check("clears when nothing plays", p.track == nil)
     o["artwork"] = art.tiffRepresentation!.base64EncodedString(); p.apply(o)
     check("bar color follows the artwork", p.tint != .white)
+    check("the card background takes the artwork colors", p.glow.map { $0.size.width > 100 } == true)
     // Chrome tabs: frames go through a real relay process and socket, as Chrome would send them.
     let chrome = ChromeSource(), sock = out.appendingPathComponent("t.sock").path
     let tp = Player(); tp.chrome = chrome
@@ -78,6 +79,16 @@ func runSelfTest() {
     tabSays("YouTube song", playing: 1, caption: "")
     let roll = tp.captionNow(at: Date().addingTimeInterval(0.2))
     check("a repeated line stays whole", roll.first == .init(text: "we learn English", shown: 16) && roll.last?.text == "every single day" && (roll.last?.shown ?? 99) < 16)
+    check("previous/next line with CC on", tp.stepsByLine)
+    tp.previousLine()
+    let back = nextCommand()
+    check("a line just started: back to the line before", back?["cmd"] as? String == "seek" && back?["t"] as? Double == 7)
+    tp.applyTab(["key": "7:0", "title": "YouTube song", "playing": 1, "duration": 300, "elapsed": 14, "rate": 1, "cc": 1])
+    tp.previousLine()
+    check("mid-line: back to the start of that line", nextCommand()?["t"] as? Double == 10)
+    tp.applyTab(["key": "7:0", "title": "YouTube song", "playing": 1, "duration": 300, "elapsed": 8, "rate": 1, "cc": 1])
+    tp.nextLine()
+    check("forward goes to the next line", nextCommand()?["t"] as? Double == 10)
     let cap = Captions(player: tp)
     RunLoop.main.run(until: Date() + 0.1)
     check("caption clock runs while captions can show", cap.isTicking)
@@ -85,6 +96,7 @@ func runSelfTest() {
     check("caption clock stops when the CC button is off", !cap.isTicking)
     cap.enabled = true
     check("no captions when CC is off", { tp.applyTab(["key": "7:0", "title": "YouTube song", "playing": 1, "duration": 300, "elapsed": 10, "cc": 0]); return tp.captionNow().isEmpty }())
+    check("no line buttons when CC is off", !tp.stepsByLine)
     tabSays("YouTube song", playing: 0, caption: "still here")
     check("no captions while paused", tp.caption.isEmpty)
     RunLoop.main.run(until: Date() + 0.1)
@@ -148,17 +160,15 @@ func runSelfTest() {
     let sought = p.track!.position(at: Date())
     check("clicking the seek bar seeks", sought > 150 && sought < 210)
     send([.rightMouseDown, .rightMouseUp], 120, 80); check("right-click opens options", menus == 1)
-    var outputs = 0; s.showOutputs = { outputs += 1 }
-    for y in stride(from: CGFloat(150), to: 200, by: 8) where outputs == 0 { send([.leftMouseDown, .leftMouseUp], 352, y) }
+    var outputs = 0; s.showOutputs = { outputs += 1 }; s.manyOutputs = true
+    for y in stride(from: CGFloat(150), to: 200, by: 8) { for x in stride(from: CGFloat(380), to: 250, by: -8) where outputs == 0 { send([.leftMouseDown, .leftMouseUp], x, y) } }
     check("AirPlay button opens the output list", outputs == 1)
     let now = Output.current
     check("lists outputs including the current one", Output.devices.contains { $0.id == now && !$0.name.isEmpty })
     check("selecting an output works", Output.select(now) && Output.current == now)
-    let start = p.track!.position(at: Date()); p.skip(10)
-    check("skip 10 seconds", abs(p.track!.position(at: Date()) - start - 10) < 1)
     panel.orderOut(nil)
 
-    o["canNext"] = 0; o["canPrev"] = 0; o["playing"] = 0; p.apply(o); shot("video-paused")
+    o["playing"] = 0; p.apply(o); shot("video-paused")
     tp.applyTab(["key": "7:0", "title": "English lesson with captions", "artist": "youtube.com", "playing": 1, "duration": 300, "elapsed": 10, "cc": 1])
     let tv = NSHostingView(rootView: RootView(state: s, player: tp).background(Color.teal))
     tv.frame = .init(origin: .zero, size: NotchState.panel)
@@ -168,5 +178,17 @@ func runSelfTest() {
     let tr = tv.bitmapImageRepForCachingDisplay(in: tv.bounds)!
     tv.cacheDisplay(in: tv.bounds, to: tr)
     try! tr.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent("tab-cc.png"))
+    // The CC badge floats above the end of the bar, outside that row: it must still take clicks.
+    var flips = 0; s.toggleCaptions = { flips += 1 }
+    let ccPanel = NotchPanel(contentRect: .init(origin: .zero, size: NotchState.panel), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    ccPanel.contentView = Hosting(rootView: RootView(state: s, player: tp))
+    ccPanel.setFrameOrigin(.init(x: -3000, y: -3000)); ccPanel.orderFrontRegardless()
+    RunLoop.main.run(until: Date() + 0.6)
+    for (t, y) in [(NSEvent.EventType.leftMouseDown, 120.0), (.leftMouseUp, 120.0)] {
+        ccPanel.sendEvent(NSEvent.mouseEvent(with: t, location: .init(x: 318, y: NotchState.panel.height - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: ccPanel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        RunLoop.main.run(until: Date() + 0.15)
+    }
+    check("the CC badge above the bar takes clicks", flips == 1)
     exit(failed ? 1 : 0)
 }

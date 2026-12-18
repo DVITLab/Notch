@@ -43,7 +43,7 @@ func renderDocs(_ dir: URL) {
 
     let music = Player()
     music.apply(["bundle": "x", "title": "Midnight Drive", "artist": "Neon Avenue", "playing": 1, "duration": 214, "elapsed": 83,
-                 "rate": 1, "canNext": 1, "canPrev": 1, "timestamp": Date().timeIntervalSince1970,
+                 "rate": 1, "timestamp": Date().timeIntervalSince1970,
                  "artwork": cover(.systemPink, .systemOrange, "music.note")])
     save(scene(music), .init(width: 640, height: 250), "player.png")
 

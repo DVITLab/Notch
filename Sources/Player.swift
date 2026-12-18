@@ -1,11 +1,11 @@
 import AppKit
+import CoreImage
 
 struct Track: Equatable {
     var title = "", artist = ""
     var playing = false
     var duration = 0.0, elapsed = 0.0, rate = 1.0
     var timestamp = Date()
-    var canNext = true, canPrev = true
 
     func position(at now: Date) -> Double {
         let p = playing ? elapsed + now.timeIntervalSince(timestamp) * (rate > 0 ? rate : 1) : elapsed
@@ -18,9 +18,12 @@ struct Track: Equatable {
 final class Player: ObservableObject {
     @Published private(set) var track: Track?
     @Published private(set) var artwork: NSImage? {
-        didSet { tint = artwork.flatMap(Self.dominant) ?? .white }
+        didSet { tint = artwork.flatMap(Self.dominant) ?? .white; glow = artwork.flatMap(Self.tiny) }
     }
-    /// Sound bar color, taken from the artwork and brightened to stand out on black.
+    /// The artwork shrunk to a few pixels: blown up, it is just its colors, for the card's background.
+    private(set) var glow: NSImage?
+    /// Color of the played part of the bar, taken from the artwork (a video's thumbnail) and brightened to
+    /// stand out on black.
     private(set) var tint = NSColor.white
 
     private var process: Process?
@@ -97,8 +100,7 @@ final class Player: ObservableObject {
         func num(_ k: String) -> Double { (o[k] as? NSNumber)?.doubleValue ?? 0 }
         let t = Track(title: title, artist: o["artist"] as? String ?? "", playing: num("playing") != 0,
                       duration: num("duration"), elapsed: num("elapsed"), rate: num("rate"),
-                      timestamp: o["timestamp"] != nil ? Date(timeIntervalSince1970: num("timestamp")) : Date(),
-                      canNext: num("canNext") != 0, canPrev: num("canPrev") != 0)
+                      timestamp: o["timestamp"] != nil ? Date(timeIntervalSince1970: num("timestamp")) : Date())
         if t.title != s.track?.title { s.art = nil; s.artKey = "" }
         s.track = t
         if let a = o["artwork"] as? String, !a.isEmpty, a != s.artKey, let d = Data(base64Encoded: a) {
@@ -119,6 +121,25 @@ final class Player: ObservableObject {
         if c != caption { caption = c }
         updateHasCaptions()
         if s.art !== artwork { artwork = s.art }
+    }
+
+    /// The artwork shrunk to a few pixels, then blown up and blurred: just its colors, softly spread.
+    private static func tiny(_ img: NSImage) -> NSImage? {
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        func draw(_ src: CGImage, _ w: Int, _ h: Int) -> CGImage? {
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(src, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return ctx.makeImage()
+        }
+        guard let small = draw(cg, 8, 8), let big = draw(small, 180, 86) else { return nil }
+        let blurred = CIImage(cgImage: big).clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 14])
+            .cropped(to: CGRect(x: 0, y: 0, width: 180, height: 86))
+        guard let out = CIContext().createCGImage(blurred, from: blurred.extent) else { return nil }
+        return NSImage(cgImage: out, size: .init(width: 180, height: 86))
     }
 
     private static func dominant(_ img: NSImage) -> NSColor? {
@@ -144,18 +165,45 @@ final class Player: ObservableObject {
 
     func send(_ command: String) {
         if fromTab {
-            // Only play/pause and seeking can be done to a web page from outside.
-            if command == "toggle" { chrome?.send("toggle", key: tab.key) }
-            return
+            if command == "toggle" { chrome?.send("toggle", key: tab.key); return }
+            // Previous/next go through macOS, like the keyboard's F7/F9: Chrome hands them to the playing page.
+            guard command == "next" || command == "prev" else { return }
         }
         try? input?.write(contentsOf: Data((command + "\n").utf8))
     }
 
     /// True when the shown tab has captions to show (YouTube with CC on).
     @Published private(set) var hasCaptions = false
+    /// True when the shown tab's captions track is followed, so the card can step to the previous or next line.
+    @Published private(set) var stepsByLine = false
     private func updateHasCaptions() {
         let v = fromTab && (tab.cc || cues[tab.key] != nil || !tab.caption.isEmpty)
         if v != hasCaptions { hasCaptions = v }
+        let r = fromTab && tab.cc && cues[tab.key] != nil
+        if r != stepsByLine { stepsByLine = r }
+    }
+
+    /// The previous/next buttons and the ← → keys: by line while captions show (`byLine`, with the captions
+    /// track followed), otherwise by track, like the keyboard's F7/F9.
+    func step(forward: Bool, byLine: Bool) {
+        if byLine && stepsByLine { forward ? nextLine() : previousLine() } else { send(forward ? "next" : "prev") }
+    }
+
+    /// Goes back to the start of the line being said, or of the one before when that line has only just started,
+    /// so pressing again steps further back.
+    func previousLine() {
+        guard stepsByLine, let t = track, let list = cues[tab.key] else { return }
+        let p = t.position(at: Date())
+        guard var line = list.last(where: { $0.start <= p }) else { return }
+        if p - line.start < 1.5, let earlier = list.last(where: { $0.start < line.start }) { line = earlier }
+        seek(to: line.start)
+    }
+
+    /// Goes to the start of the next line.
+    func nextLine() {
+        guard stepsByLine, let t = track, let list = cues[tab.key] else { return }
+        let p = t.position(at: Date())
+        if let line = list.first(where: { $0.start > p + 0.05 }) { seek(to: line.start) }
     }
 
     /// One captions line: its full text and how many characters have been said so far.
@@ -268,11 +316,6 @@ final class Player: ObservableObject {
     func reveal() {
         if fromTab { chrome?.send("reveal", key: tab.key); return }
         NSRunningApplication.runningApplications(withBundleIdentifier: system.bundle).first?.activate()
-    }
-
-    func skip(_ delta: Double) {
-        guard let t = track else { return }
-        seek(to: min(max(t.position(at: Date()) + delta, 0), max(t.duration - 1, 0)))
     }
 
     func seek(to seconds: Double) {

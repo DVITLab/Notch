@@ -20,15 +20,20 @@ Some features are not in other notch apps:
 
 ## What the card does
 
-- Shows artwork, title (it scrolls when long), artist and a seek bar you can drag.
-- Has −10 s and +10 s buttons, play/pause, and previous/next when the app supports them.
-- Has an output button for speakers and headphones, at the right end of the buttons.
+- Shows artwork, title (it scrolls when long), artist and a seek bar you can drag. The background and
+  the bar take their colors from the artwork.
+- Has previous, play/pause and next, like the F7, F8 and F9 keys. While the card is open, ← or A and
+  → or D press previous and next, and S plays or pauses.
+- Has an output button for speakers and headphones, at the right end of the buttons. It shows only
+  when there are at least two outputs to choose from.
 - Goes to the tab or app that is playing when you click the artwork or title.
-- Has a CC button that turns the captions above the Dock on or off. It shows only for YouTube tabs
-  that have captions.
+- Has a small CC badge above the end of the bar that turns the captions above the Dock on or off. It
+  shows only for YouTube tabs that have captions. While captions show, previous and next go by line
+  instead of by track: previous goes to the start of the line being said, and pressing it again
+  within a moment goes one more line back.
 - Has a menu on right-click: Focus Mode, Open at Login and Quit Notch.
 
-<p align="center"><img src="docs/youtube.png" width="560" alt="A YouTube tab, with the CC button on the left"></p>
+<p align="center"><img src="docs/youtube.png" width="560" alt="A YouTube tab, with the CC badge above the end of the bar"></p>
 
 ## Install
 

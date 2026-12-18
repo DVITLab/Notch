@@ -15,8 +15,11 @@ struct RootView: View {
         ZStack(alignment: .top) {
             ZStack {
                 card.fill(.black)
+                // Always there (the whole card is hidden at rest), so it grows and shrinks with the card
+                // instead of fading in after the black.
+                if let art = player.glow { Glow(image: art) }
                 if open, let t = player.track {
-                    PlayerView(player: player, track: t, captionsOn: state.captionsOn, showOutputs: { state.showOutputs?() },
+                    PlayerView(player: player, track: t, captionsOn: state.captionsOn, showOutputs: state.manyOutputs ? { state.showOutputs?() } : nil,
                                toggleCaptions: { state.toggleCaptions?() })
                         .frame(width: size.width, height: size.height)
                         .transition(.opacity)
@@ -39,7 +42,8 @@ struct PlayerView: View {
     @ObservedObject var player: Player
     let track: Track
     let captionsOn: Bool
-    let showOutputs: () -> Void
+    /// nil when there is only one output, so there is nothing to choose.
+    let showOutputs: (() -> Void)?
     let toggleCaptions: () -> Void
     @State private var scrub: Double?
 
@@ -55,7 +59,6 @@ struct PlayerView: View {
                 }
                 .buttonStyle(.plain)
                 .help(player.fromTab ? "Go to tab" : "Open app")
-                Bars(color: player.tint, playing: track.playing).frame(width: 20, height: 16)
             }
             if track.duration > 0 {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -65,7 +68,7 @@ struct PlayerView: View {
                         GeometryReader { g in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(.white.opacity(0.2))
-                                Capsule().fill(.white).frame(width: g.size.width * min(pos / track.duration, 1))
+                                Capsule().fill(Color(nsColor: player.tint)).frame(width: g.size.width * min(pos / track.duration, 1))
                             }
                             .frame(height: 4).frame(maxHeight: .infinity)
                             .contentShape(Rectangle())
@@ -73,30 +76,43 @@ struct PlayerView: View {
                                 .onChanged { scrub = min(max($0.location.x / g.size.width, 0), 1) * track.duration }
                                 .onEnded { _ in if let s = scrub { player.seek(to: s) }; scrub = nil })
                         }
+                        // Captions on/off: a small badge floating just above the end of the bar, so nothing moves
+                        // when a video has no captions.
+                        .overlay(alignment: .topTrailing) {
+                            if player.hasCaptions { CCButton(on: captionsOn, action: toggleCaptions).offset(x: 4, y: -19) }
+                        }
                         time(track.duration)
                     }
                 }
                 .frame(height: 16)
             }
-            HStack(spacing: 18) {
-                if track.canPrev { IconButton(icon: "backward.end.fill", label: "Previous", size: 14) { player.send("prev") } }
-                if track.duration > 0 { IconButton(icon: "gobackward.10", label: "Back 10 seconds", size: 17) { player.skip(-10) } }
-                IconButton(icon: track.playing ? "pause.fill" : "play.fill", label: track.playing ? "Pause" : "Play", size: 22) { player.send("toggle") }
-                if track.duration > 0 { IconButton(icon: "goforward.10", label: "Forward 10 seconds", size: 17) { player.skip(10) } }
-                if track.canNext { IconButton(icon: "forward.end.fill", label: "Next", size: 14) { player.send("next") } }
-            }
-            .frame(maxWidth: .infinity)
-            .overlay(alignment: .leading) {
-                if player.hasCaptions {
-                    IconButton(icon: captionsOn ? "captions.bubble.fill" : "captions.bubble",
-                               label: captionsOn ? "Hide captions above the Dock" : "Show captions above the Dock",
-                               size: 16, action: toggleCaptions)
-                        .opacity(captionsOn ? 1 : 0.6).padding(.leading, -7)
+            let byLine = captionsOn && player.stepsByLine
+            // Playback in the middle; where the sound goes at the right edge.
+            // The two sides take equal room, so the middle never moves whichever buttons show.
+            HStack(spacing: 12) {
+                Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
+                HStack(spacing: 10) {
+                    // Like the keyboard's F7/F9: previous/next track, or previous/next line while captions show.
+                    IconButton(icon: "backward.fill", label: byLine ? "Previous line" : "Previous track", size: 15) {
+                        player.step(forward: false, byLine: captionsOn)
+                    }
+                    IconButton(icon: track.playing ? "pause.fill" : "play.fill", label: track.playing ? "Pause" : "Play", size: 22) { player.send("toggle") }
+                    IconButton(icon: "forward.fill", label: byLine ? "Next line" : "Next track", size: 15) {
+                        player.step(forward: true, byLine: captionsOn)
+                    }
                 }
+                .fixedSize()
+                HStack(spacing: 0) {
+                    // No bar (a live stream): the captions badge goes here instead.
+                    if player.hasCaptions && track.duration <= 0 { CCButton(on: captionsOn, action: toggleCaptions) }
+                    if let showOutputs { IconButton(icon: "airplayaudio", label: "Choose where to play", size: 16, action: showOutputs) }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .overlay(alignment: .trailing) {
-                IconButton(icon: "airplayaudio", label: "Choose where to play", size: 16, action: showOutputs).padding(.trailing, -7)
-            }
+            .padding(.horizontal, -7)
+            // The buttons' tap areas are taller than their icons: pull the row up so the icons sit as far below
+            // the bar as the artwork sits above it.
+            .padding(.top, -10)
         }
         .padding(.horizontal, 20).frame(maxHeight: .infinity)
     }
@@ -108,49 +124,18 @@ struct PlayerView: View {
     }
 }
 
-/// Decorative sound bars (not real audio analysis), animated by Core Animation. They rest while paused.
-struct Bars: NSViewRepresentable {
-    let color: NSColor
-    let playing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func makeNSView(context: Context) -> BarsView { BarsView() }
-    func updateNSView(_ v: BarsView, context: Context) { v.update(color: color, moving: playing && !reduceMotion) }
-
-    final class BarsView: NSView {
-        private let bars = (0..<5).map { _ in CALayer() }
-        private var moving = false
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            for (i, b) in bars.enumerated() {
-                b.cornerRadius = 1.25
-                b.frame = .init(x: CGFloat(i) * 4.25, y: 0, width: 2.5, height: 16)
-                b.transform = CATransform3DMakeScale(1, 0.25, 1)
-                layer?.addSublayer(b)
-            }
-        }
-        required init?(coder: NSCoder) { fatalError() }
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); animate() }
-        func update(color: NSColor, moving: Bool) {
-            bars.forEach { $0.backgroundColor = color.cgColor }
-            self.moving = moving
-            animate()
-        }
-        private func animate() {
-            for (i, b) in bars.enumerated() {
-                if !moving || window == nil { b.removeAllAnimations(); continue }
-                guard b.animation(forKey: "wave") == nil else { continue }
-                let a = CABasicAnimation(keyPath: "transform.scale.y")
-                a.fromValue = 0.25
-                a.toValue = 1
-                a.duration = [0.55, 0.4, 0.7, 0.48, 0.62][i]
-                a.autoreverses = true
-                a.repeatCount = .infinity
-                a.timingFunction = .init(name: .easeInEaseOut)
-                a.preferredFrameRateRange = .init(minimum: 10, maximum: 30, preferred: 20)
-                b.add(a, forKey: "wave")
-            }
-        }
+/// The open card's background: the artwork's colors (see Player.glow) spread across the card,
+/// kept dark enough for white text and buttons.
+struct Glow: View {
+    let image: NSImage
+    var body: some View {
+        Image(nsImage: image).resizable().interpolation(.high)
+            .saturation(1.2)
+            .opacity(0.55)
+            .overlay(LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom))
+            .frame(width: NotchState.card.width, height: NotchState.card.height)
+            .allowsHitTesting(false)
+            .id(ObjectIdentifier(image))
     }
 }
 
@@ -218,6 +203,25 @@ struct Marquee: View {
 
     private var label: some View {
         Text(text).font(Font(font)).foregroundStyle(.white.opacity(opacity)).lineLimit(1).fixedSize()
+    }
+}
+
+/// A small square [CC] badge, like YouTube's: filled while the captions above the Dock show, outlined when off.
+struct CCButton: View {
+    let on: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text("CC").font(.system(size: 9, weight: .heavy)).tracking(0.3)
+                .foregroundStyle(on ? .black : .white.opacity(0.6))
+                .frame(width: 22, height: 15)
+                .background(RoundedRectangle(cornerRadius: 3.5).fill(on ? .white.opacity(0.85) : .clear))
+                .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(.white.opacity(on ? 0 : 0.6), lineWidth: 1.2))
+                .frame(width: 30, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(on ? "Hide captions above the Dock" : "Show captions above the Dock")
+        .accessibilityLabel(on ? "Hide captions above the Dock" : "Show captions above the Dock")
     }
 }
 
